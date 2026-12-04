@@ -111,7 +111,7 @@ class TemperatureSensor(Node):
         """Inject or clear simulated abnormal mechanical vibration."""
         self.high_vibration_fault = bool(request.data)
         state = 'HIGH_FAULT' if self.high_vibration_fault else 'NORMAL'
-        self.get_logger().warn(f'Simulated vibration state set to: {state}')
+        self.get_logger().warning(f'Simulated vibration state set to: {state}')
         response.success = True
         response.message = f'Simulated vibration is now {state}'
         return response
@@ -120,7 +120,7 @@ class TemperatureSensor(Node):
         """Simulate coolant pump failure or activation (5-8 bar flood coolant)."""
         self.coolant_active = request.data
         status_str = "ACTIVE (5.5 bar)" if self.coolant_active else "FAILED (0 bar)"
-        self.get_logger().warn(f'Coolant state changed to: {status_str}')
+        self.get_logger().warning(f'Coolant state changed to: {status_str}')
         response.success = True
         response.message = f'Coolant is now {status_str}'
         return response
@@ -130,7 +130,7 @@ class TemperatureSensor(Node):
         self.sensor_connected = request.data
         status_str = "CONNECTED" if self.sensor_connected else "DISCONNECTED"
         if not self.sensor_connected:
-            self.get_logger().warn('Sensor disconnected! Data stream paused (STALE test).')
+            self.get_logger().warning('Sensor disconnected! Data stream paused (STALE test).')
         else:
             self.get_logger().info('Sensor re-connected! Resuming 10 Hz data stream.')
         response.success = True

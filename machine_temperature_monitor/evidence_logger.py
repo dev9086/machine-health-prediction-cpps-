@@ -157,7 +157,7 @@ class EvidenceLogger(Node):
     def generate_plot(self):
         """Generate high-resolution 4-panel matplotlib verification plot."""
         if not self.times:
-            self.get_logger().warn('No data collected to plot.')
+            self.get_logger().warning('No data collected to plot.')
             return
 
         try:

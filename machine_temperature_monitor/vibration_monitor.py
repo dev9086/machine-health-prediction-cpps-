@@ -186,7 +186,7 @@ class VibrationMonitor(Node):
 
         elapsed = time.monotonic() - self.last_rx_monotonic
         if elapsed > self.stale_timeout and self.vib_status != 'STALE':
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'Vibration sensor stale ({elapsed:.2f}s > {self.stale_timeout:.1f}s)'
             )
             self.vib_status = 'STALE'

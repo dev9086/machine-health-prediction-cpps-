@@ -28,6 +28,10 @@ ml_prediction_node:
     low_threshold: 75.0
     prediction_rate_hz: 1.0
     history_seconds: 120
+    adaptive_retrain_enabled: true
+    retrain_db_path: "~/.ros2_machine_monitor/ml_training_buffer.db"
+    retrain_sample_limit: 500
+    retrain_max_window_rows: 3600
 
 actuator_controller:
   ros__parameters:

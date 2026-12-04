@@ -13,6 +13,7 @@ to Wi-Fi sockets or micro-ROS without changing downstream ROS 2 nodes.
 
 import json
 import math
+import random
 import time
 from typing import Any, Dict, Optional, Tuple
 
@@ -21,7 +22,7 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Imu, Temperature
 from std_msgs.msg import Float32MultiArray, String
-from std_srvs.srv import Trigger
+from std_srvs.srv import SetBool, Trigger
 
 from machine_temperature_monitor.qos_profiles import (
     command_qos,
@@ -169,29 +170,157 @@ class PySerialTransport(BaseSerialTransport):
         return True
 
 
+class SimulatedEsp32Transport(BaseSerialTransport):
+    """
+    Hardware-free Virtual ESP32 DevKit V1 + MAX6675 + MPU6050 serial emulator.
+
+    Generates authentic 10 Hz JSON Lines hardware telemetry frames matching the
+    ESP32 firmware protocol so the full hardware ROS 2 pipeline and dashboard
+    can be showcased without physical hardware.
+    """
+
+    def __init__(self, rate_hz: float = 10.0, initial_temp_c: float = 68.0):
+        self.period_s = 1.0 / max(1.0, rate_hz)
+        self.initial_temp_c = float(initial_temp_c)
+        self.temp_c = self.initial_temp_c
+        self.ambient_c = 27.0
+        self.coolant_active = True
+        self.tc_connected = True
+        self.mpu_connected = True
+        self.high_vibration_fault = False
+        self._open = False
+        self._seq = 0
+        self._start_ts = time.monotonic()
+        self._last_emit = 0.0
+        self._boot_emitted = False
+        self.last_cmd: Dict[str, Any] = {}
+
+    def open(self) -> bool:
+        self._open = True
+        self._start_ts = time.monotonic()
+        self._last_emit = 0.0
+        self._boot_emitted = False
+        return True
+
+    def close(self) -> None:
+        self._open = False
+
+    def is_open(self) -> bool:
+        return self._open
+
+    def reset(self) -> None:
+        self.temp_c = self.initial_temp_c
+        self.coolant_active = True
+        self.tc_connected = True
+        self.mpu_connected = True
+        self.high_vibration_fault = False
+
+    def readline(self) -> Optional[str]:
+        if not self._open:
+            return None
+
+        if not self._boot_emitted:
+            self._boot_emitted = True
+            return json.dumps({
+                'type': 'boot',
+                'fw': 'esp32_virtual_showcase_v1.0',
+                'baud': 115200,
+            })
+
+        now = time.monotonic()
+        if self._last_emit > 0.0 and (now - self._last_emit) < self.period_s:
+            return None
+        self._last_emit = now
+        self._seq += 1
+        elapsed_s = now - self._start_ts
+
+        # Thermal physics: spindle heat load vs coolant dissipation
+        heat_load = 2.45
+        coolant_eff = 0.062 if self.coolant_active else 0.014
+        dt_step = self.period_s
+        dT = ((heat_load - coolant_eff * (self.temp_c - self.ambient_c)) / 2.2) * dt_step
+        self.temp_c = max(25.0, min(105.0, self.temp_c + dT + random.gauss(0.0, 0.05)))
+
+        # MAX6675 quantization is 0.25 C
+        tc_quantized = round(round(self.temp_c / 0.25) * 0.25, 2)
+
+        # MPU6050 vibration features
+        base_vib = 0.30 if self.high_vibration_fault else (
+            0.036 + 0.008 * math.sin(0.25 * elapsed_s)
+        )
+        vib_rms = max(0.004, base_vib + random.gauss(0.0, 0.006))
+        vib_peak = vib_rms * random.uniform(2.1, 3.0)
+        gyro_rms = max(0.1, vib_rms * 25.0 + random.gauss(0.0, 0.12))
+
+        payload = {
+            'type': 'telemetry',
+            'seq': self._seq,
+            'ts_ms': int(elapsed_s * 1000.0),
+            'temp_c': tc_quantized if self.tc_connected else 0.0,
+            'tc_ok': bool(self.tc_connected),
+            'tc_err': '' if self.tc_connected else 'thermocouple_open',
+            'mpu_ok': bool(self.mpu_connected),
+            'ax_g': round(random.gauss(0.0, vib_rms), 4) if self.mpu_connected else 0.0,
+            'ay_g': round(random.gauss(0.0, vib_rms), 4) if self.mpu_connected else 0.0,
+            'az_g': round(1.0 + random.gauss(0.0, vib_rms), 4) if self.mpu_connected else 0.0,
+            'gx_dps': round(random.gauss(0.0, gyro_rms), 3) if self.mpu_connected else 0.0,
+            'gy_dps': round(random.gauss(0.0, gyro_rms), 3) if self.mpu_connected else 0.0,
+            'gz_dps': round(random.gauss(0.0, gyro_rms), 3) if self.mpu_connected else 0.0,
+            'vib_rms_g': round(vib_rms, 4) if self.mpu_connected else 0.0,
+            'vib_peak_g': round(vib_peak, 4) if self.mpu_connected else 0.0,
+            'gyro_rms_dps': round(gyro_rms, 3) if self.mpu_connected else 0.0,
+            'btn_reset': False,
+            'comm_ok': True,
+        }
+        return json.dumps(payload)
+
+    def writeline(self, line: str) -> bool:
+        if not self._open:
+            return False
+        try:
+            self.last_cmd = json.loads(line.strip())
+        except json.JSONDecodeError:
+            pass
+        return True
+
+
 class Esp32SerialBridge(Node):
     """ROS 2 bridge node connecting ESP32 USB serial telemetry to ROS 2 DDS."""
 
-    def __init__(self, transport: Optional[BaseSerialTransport] = None):
-        super().__init__('esp32_serial_bridge')
+    def __init__(self, transport: Optional[BaseSerialTransport] = None, **kwargs):
+        super().__init__('esp32_serial_bridge', **kwargs)
 
         self.declare_parameter('serial_port', '/dev/ttyUSB0')
         self.declare_parameter('baud_rate', 115200)
         self.declare_parameter('reconnect_interval_s', 2.0)
         self.declare_parameter('comm_timeout_s', 1.5)
         self.declare_parameter('frame_id', 'esp32_machine_frame')
+        self.declare_parameter('simulate_hardware', False)
+        self.declare_parameter('virtual_rate_hz', 10.0)
+        self.declare_parameter('virtual_initial_temp_c', 68.0)
 
         self.serial_port = str(self.get_parameter('serial_port').value)
         self.baud_rate = int(self.get_parameter('baud_rate').value)
         self.reconnect_interval_s = float(self.get_parameter('reconnect_interval_s').value)
         self.comm_timeout_s = float(self.get_parameter('comm_timeout_s').value)
         self.frame_id = str(self.get_parameter('frame_id').value)
-
-        self.transport = transport or PySerialTransport(
-            port=self.serial_port,
-            baudrate=self.baud_rate,
-            timeout_s=0.02,
+        self.simulate_hardware = bool(self.get_parameter('simulate_hardware').value) or (
+            self.serial_port.strip().lower() in ('virtual', 'sim', 'simulated')
         )
+
+        if transport is not None:
+            self.transport = transport
+        elif self.simulate_hardware:
+            self.transport = SimulatedEsp32Transport(
+                rate_hz=float(self.get_parameter('virtual_rate_hz').value),
+                initial_temp_c=float(self.get_parameter('virtual_initial_temp_c').value),
+            )
+        else:
+            self.transport = PySerialTransport(
+                port=self.serial_port,
+                baudrate=self.baud_rate,
+                timeout_s=0.02,
+            )
 
         # Publishers
         self.temp_pub = self.create_publisher(
@@ -251,10 +380,49 @@ class Esp32SerialBridge(Node):
         self.poll_timer = self.create_timer(0.02, self.poll_serial)
         self.health_timer = self.create_timer(1.0, self.publish_health_and_heartbeat)
 
+        # Virtual hardware fault-injection services for hardware-free showcase
+        if isinstance(self.transport, SimulatedEsp32Transport):
+            self.create_service(SetBool, '/sensor/set_coolant', self._sim_set_coolant)
+            self.create_service(SetBool, '/sensor/set_connected', self._sim_set_connected)
+            self.create_service(SetBool, '/sensor/set_high_vibration', self._sim_set_vib)
+            self.create_service(Trigger, '/sensor/reset_simulation', self._sim_reset)
+
         self._try_connect()
         self.get_logger().info(
-            f'ESP32 Serial Bridge started (port={self.serial_port}, baud={self.baud_rate})'
+            f'ESP32 Serial Bridge started (port={self.serial_port}, baud={self.baud_rate}, '
+            f'virtual={isinstance(self.transport, SimulatedEsp32Transport)})'
         )
+
+    def _sim_set_coolant(self, request, response):
+        assert isinstance(self.transport, SimulatedEsp32Transport)
+        self.transport.coolant_active = bool(request.data)
+        state = 'ACTIVE' if self.transport.coolant_active else 'FAILED'
+        response.success = True
+        response.message = f'Virtual ESP32 coolant set to {state}'
+        return response
+
+    def _sim_set_connected(self, request, response):
+        assert isinstance(self.transport, SimulatedEsp32Transport)
+        self.transport.tc_connected = bool(request.data)
+        state = 'CONNECTED' if self.transport.tc_connected else 'DISCONNECTED'
+        response.success = True
+        response.message = f'Virtual thermocouple set to {state}'
+        return response
+
+    def _sim_set_vib(self, request, response):
+        assert isinstance(self.transport, SimulatedEsp32Transport)
+        self.transport.high_vibration_fault = bool(request.data)
+        state = 'HIGH_FAULT' if self.transport.high_vibration_fault else 'NORMAL'
+        response.success = True
+        response.message = f'Virtual MPU6050 vibration set to {state}'
+        return response
+
+    def _sim_reset(self, request, response):
+        assert isinstance(self.transport, SimulatedEsp32Transport)
+        self.transport.reset()
+        response.success = True
+        response.message = 'Virtual ESP32 hardware telemetry reset to nominal'
+        return response
 
     def _try_connect(self) -> None:
         now = time.monotonic()
@@ -267,7 +435,7 @@ class Esp32SerialBridge(Node):
             self.get_logger().info(f'Connected to ESP32 on {self.serial_port}')
         except Exception as exc:
             self.last_error = str(exc)
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'Waiting for ESP32 serial on {self.serial_port}: {exc}'
             )
 
@@ -304,7 +472,7 @@ class Esp32SerialBridge(Node):
                 return
             self.rx_invalid_count += 1
             self.last_error = err
-            self.get_logger().warn(f'Dropped malformed serial frame ({err}): {stripped}')
+            self.get_logger().warning(f'Dropped malformed serial frame ({err}): {stripped}')
             return
 
         self.rx_valid_count += 1
@@ -361,7 +529,7 @@ class Esp32SerialBridge(Node):
         self.last_btn_reset_call = now
 
         if not self.reset_client.service_is_ready():
-            self.get_logger().warn('Hardware reset button pressed, but /machine/reset unavailable')
+            self.get_logger().warning('Hardware reset button pressed, but /machine/reset unavailable')
             return
 
         self.get_logger().info('Hardware reset button pressed -> calling /machine/reset')

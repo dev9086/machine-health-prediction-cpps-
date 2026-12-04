@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS live_state (
     model_ready INTEGER,
     model_source TEXT,
     model_disclaimer TEXT,
+    ml_extra_json TEXT,
     last_temp_rx_ts REAL,
     last_vib_rx_ts REAL
 );
@@ -125,8 +126,18 @@ class DashboardBridge(Node):
         self.max_history_rows = int(self.get_parameter('max_history_rows').value)
 
         os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
-        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        self.conn.executescript(SCHEMA_SQL)
+        self.conn = sqlite3.connect(self.db_path, timeout=3.0, check_same_thread=False)
+        if os.path.abspath(self.db_path).startswith('/mnt/'):
+            self.conn.executescript(
+                SCHEMA_SQL.replace('PRAGMA journal_mode=WAL;', 'PRAGMA journal_mode=TRUNCATE;\nPRAGMA busy_timeout=3000;')
+            )
+        else:
+            self.conn.executescript(SCHEMA_SQL)
+        cols = {
+            row[1] for row in self.conn.execute('PRAGMA table_info(live_state)').fetchall()
+        }
+        if 'ml_extra_json' not in cols:
+            self.conn.execute('ALTER TABLE live_state ADD COLUMN ml_extra_json TEXT')
         self.conn.commit()
 
         # Internal state cache
@@ -150,6 +161,7 @@ class DashboardBridge(Node):
             'model_ready': False,
             'model_source': 'UNKNOWN',
             'model_disclaimer': 'Awaiting ML node...',
+            'ml_extra_json': '{}',
             'last_temp_rx_ts': None,
             'last_vib_rx_ts': None,
         }
@@ -275,6 +287,7 @@ class DashboardBridge(Node):
         self.state['model_ready'] = bool(data.get('model_ready', False))
         self.state['model_source'] = str(data.get('model_source', 'UNKNOWN'))
         self.state['model_disclaimer'] = str(data.get('disclaimer', ''))
+        self.state['ml_extra_json'] = msg.data
 
         if new_health != self._prev_health:
             if new_health in ('WARNING', 'CRITICAL', 'ANOMALOUS'):
@@ -358,8 +371,8 @@ class DashboardBridge(Node):
                 vib_rms_g, vib_peak_g, gyro_rms_dps, crest_factor, vib_status,
                 is_anomaly, anomaly_score, health_class,
                 pred_1min_c, pred_3min_c, pred_5min_c, model_ready,
-                model_source, model_disclaimer, last_temp_rx_ts, last_vib_rx_ts
-            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                model_source, model_disclaimer, ml_extra_json, last_temp_rx_ts, last_vib_rx_ts
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 updated_at=excluded.updated_at,
                 updated_iso=excluded.updated_iso,
@@ -382,6 +395,7 @@ class DashboardBridge(Node):
                 model_ready=excluded.model_ready,
                 model_source=excluded.model_source,
                 model_disclaimer=excluded.model_disclaimer,
+                ml_extra_json=excluded.ml_extra_json,
                 last_temp_rx_ts=excluded.last_temp_rx_ts,
                 last_vib_rx_ts=excluded.last_vib_rx_ts
             """,
@@ -407,6 +421,7 @@ class DashboardBridge(Node):
                 int(self.state['model_ready']),
                 self.state['model_source'],
                 self.state['model_disclaimer'],
+                self.state['ml_extra_json'],
                 self.state['last_temp_rx_ts'],
                 self.state['last_vib_rx_ts'],
             ),

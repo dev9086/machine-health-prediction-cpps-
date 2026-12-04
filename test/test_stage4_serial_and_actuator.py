@@ -4,10 +4,13 @@ import json
 import pytest
 import rclpy
 
+from rclpy.parameter import Parameter
+
 from machine_temperature_monitor.actuator_controller import compute_actuator_state
 from machine_temperature_monitor.esp32_serial_bridge import (
     BaseSerialTransport,
     Esp32SerialBridge,
+    SimulatedEsp32Transport,
     validate_telemetry_payload,
 )
 
@@ -146,3 +149,18 @@ def test_actuator_state_truth_table():
 
     stale = compute_actuator_state('STALE', False, 'NORMAL', False, buzz_on_stale=False)
     assert stale['led_r'] is True and stale['led_y'] is True and stale['buzzer'] is False
+
+
+def test_virtual_esp32_hardware_transport(rclpy_init):
+    node = Esp32SerialBridge(
+        parameter_overrides=[Parameter('serial_port', Parameter.Type.STRING, 'virtual')]
+    )
+    assert isinstance(node.transport, SimulatedEsp32Transport)
+    assert node.transport.is_open() is True
+
+    # Poll virtual hardware frames: boot packet + telemetry packet
+    node.poll_serial()
+    assert node.rx_valid_count >= 1
+    assert node.last_tc_ok is True
+    assert node.last_mpu_ok is True
+    node.destroy_node()

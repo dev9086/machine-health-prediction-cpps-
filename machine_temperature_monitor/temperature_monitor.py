@@ -221,7 +221,7 @@ class TemperatureMonitor(Node):
 
         if elapsed > self.stale_timeout:
             if self.status != 'STALE':
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f'Sensor communication failure: no readings received for '
                     f'{elapsed:.2f} s (> {self.stale_timeout:.1f} s). Status -> STALE'
                 )
@@ -240,12 +240,12 @@ class TemperatureMonitor(Node):
         if self.status == 'STALE':
             response.success = False
             response.message = 'Reset rejected: sensor data is stale (communication failure)'
-            self.get_logger().warn('Reset request REJECTED: sensor data is stale.')
+            self.get_logger().warning('Reset request REJECTED: sensor data is stale.')
 
         elif self.filtered_temperature is None:
             response.success = False
             response.message = 'Reset rejected: no temperature data received yet'
-            self.get_logger().warn('Reset request REJECTED: no temperature data.')
+            self.get_logger().warning('Reset request REJECTED: no temperature data.')
 
         elif self.filtered_temperature >= self.low:
             response.success = False
@@ -253,7 +253,7 @@ class TemperatureMonitor(Node):
                 f'Reset rejected: temperature ({self.filtered_temperature:.2f} C) '
                 f'is not below safe threshold ({self.low:.1f} C)'
             )
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'Reset request REJECTED: temp {self.filtered_temperature:.2f} C >= {self.low} C.'
             )
 

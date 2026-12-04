@@ -7,6 +7,7 @@ maintained by `dashboard_bridge` — zero hardcoded demonstration values.
 
 import json
 import os
+from pathlib import Path
 import sqlite3
 import time
 from typing import Optional
@@ -71,7 +72,10 @@ def get_connection(db_path: str) -> Optional[sqlite3.Connection]:
     if not os.path.exists(db_path):
         return None
     try:
-        conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, check_same_thread=False)
+        db_uri = f'{Path(os.path.abspath(db_path)).as_uri()}?mode=ro'
+        conn = sqlite3.connect(
+            db_uri, uri=True, timeout=3.0, check_same_thread=False
+        )
         conn.row_factory = sqlite3.Row
         return conn
     except sqlite3.Error:
@@ -82,7 +86,8 @@ def enqueue_ui_command(db_path: str, command: str, arg: str = '') -> bool:
     if not os.path.exists(db_path):
         return False
     try:
-        conn = sqlite3.connect(db_path, check_same_thread=False)
+        conn = sqlite3.connect(db_path, timeout=3.0, check_same_thread=False)
+        conn.execute('PRAGMA busy_timeout=3000')
         conn.execute(
             "INSERT INTO ui_commands (created_at, command, arg, status) VALUES (?, ?, ?, 'PENDING')",
             (time.time(), command, arg),
@@ -362,6 +367,32 @@ def main():
             f"{float(p1):.1f} / {float(p3):.1f} / {float(p5):.1f} °C" if pred_ready_vals else 'N/A',
         )
         m4.metric('Health Classification', live.get('health_class', 'UNKNOWN'))
+
+        ml_extra = {}
+        if live.get('ml_extra_json'):
+            try:
+                ml_extra = json.loads(live['ml_extra_json'])
+            except (TypeError, json.JSONDecodeError):
+                ml_extra = {}
+
+        st.subheader('10-Reading Sliding Window Preprocessing (Live ROS 2 Stream)')
+        w1, w2, w3, w4 = st.columns(4)
+        w1.metric('Temp Avg (10)', f"{ml_extra.get('temp_avg_10_c', 0.0):.3f} °C")
+        w2.metric('Temp RMS (10)', f"{ml_extra.get('temp_rms_10_c', 0.0):.3f} °C")
+        w3.metric('Vib Avg (10)', f"{ml_extra.get('vib_avg_10_g', 0.0):.5f} g")
+        w4.metric('Vib RMS (10)', f"{ml_extra.get('vib_rms_10_g', 0.0):.5f} g")
+
+        retrain_info = ml_extra.get('adaptive_retrain') or {}
+        if retrain_info:
+            st.subheader('Adaptive SQLite Database & Continuous Retraining')
+            pending = int(retrain_info.get('db_pending_retrain', 0))
+            limit = max(1, int(retrain_info.get('retrain_sample_limit', 500)))
+            r1, r2, r3, r4 = st.columns(4)
+            r1.metric('Total DB Readings', int(retrain_info.get('db_total_readings', 0)))
+            r2.metric('Pending for Next Retrain', f'{pending} / {limit}')
+            r3.metric('Completed Retrains', int(retrain_info.get('retrain_count', 0)))
+            r4.metric('Retraining Active', 'YES' if retrain_info.get('retraining_in_progress') else 'IDLE')
+            st.progress(min(1.0, pending / limit), text=f'Retrain Buffer Progress: {pending}/{limit} readings')
 
         st.info(
             f"**Model Status:** {'Loaded scikit-learn models' if live.get('model_ready') else 'Heuristic fallback'} | "
